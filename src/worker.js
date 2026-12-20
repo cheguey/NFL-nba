@@ -200,6 +200,80 @@ async function cachedFetchMarkets(env, origin, batch = 0) {
   return result;
 }
 
+
+async function ensureD1(db) {
+  await db.prepare("CREATE TABLE IF NOT EXISTS kalshi_refresh_meta (id INTEGER PRIMARY KEY CHECK (id = 1), series_json TEXT NOT NULL, batch_size INTEGER NOT NULL, batch_count INTEGER NOT NULL, completed_json TEXT NOT NULL DEFAULT '[]', updated_at TEXT NOT NULL)").run();
+  await db.prepare("CREATE TABLE IF NOT EXISTS kalshi_markets (ticker TEXT PRIMARY KEY, sport TEXT NOT NULL, payload TEXT NOT NULL, fetched_at TEXT NOT NULL)").run();
+}
+
+async function readRefreshMeta(db) {
+  const row = await db.prepare("SELECT * FROM kalshi_refresh_meta WHERE id = 1").first();
+  if (!row) return null;
+  return { ...row, series: JSON.parse(row.series_json), completed: JSON.parse(row.completed_json || "[]") };
+}
+
+async function startD1Refresh(env) {
+  const db = env.KALSHI_DB;
+  if (!db) throw new Error("D1 binding KALSHI_DB is missing. Check Worker bindings and wrangler.toml.");
+  await ensureD1(db);
+  const existing = await readRefreshMeta(db);
+  if (existing && existing.completed.length < existing.batch_count) {
+    return { resumed: true, batch_size: existing.batch_size, batch_count: existing.batch_count, completed: existing.completed.length, remaining: existing.batch_count - existing.completed.length };
+  }
+  const base = (env.KALSHI_API_BASE || API_BASE_DEFAULT).replace(/\/$/, "");
+  const payload = await getJson(base + "/series?category=Sports");
+  const series = selectSportsSeries(payload.series);
+  if (!series.length) throw new Error("No NFL/NBA series were found in the Kalshi catalog.");
+  const batchSize = 1;
+  const batchCount = Math.ceil(series.length / batchSize);
+  await db.prepare("DELETE FROM kalshi_markets").run();
+  await db.prepare("INSERT INTO kalshi_refresh_meta (id, series_json, batch_size, batch_count, completed_json, updated_at) VALUES (1, ?, ?, ?, '[]', ?) ON CONFLICT(id) DO UPDATE SET series_json=excluded.series_json, batch_size=excluded.batch_size, batch_count=excluded.batch_count, completed_json='[]', updated_at=excluded.updated_at")
+    .bind(JSON.stringify(series), batchSize, batchCount, new Date().toISOString()).run();
+  return { resumed: false, batch_size: batchSize, batch_count: batchCount, completed: 0, remaining: batchCount };
+}
+
+async function processD1Batch(env, batch) {
+  const db = env.KALSHI_DB;
+  if (!db) throw new Error("D1 binding KALSHI_DB is missing.");
+  await ensureD1(db);
+  const meta = await readRefreshMeta(db);
+  if (!meta) throw new Error("No refresh is initialized. Call /api/refresh/start first.");
+  if (batch < 0 || batch >= meta.batch_count) throw new Error("Batch number is outside this refresh.");
+  if (meta.completed.includes(batch)) return { batch, already_complete: true, completed: meta.completed.length, total: meta.batch_count, markets_saved: 0 };
+  const item = meta.series[batch];
+  const base = (env.KALSHI_API_BASE || API_BASE_DEFAULT).replace(/\/$/, "");
+  const result = await fetchSeriesMarkets(base, item.ticker);
+  const rows = result.rows.map(normalize).filter(m => SPORTS.includes(m.sport) && m.ticker);
+  const stamp = new Date().toISOString();
+  for (let offset = 0; offset < rows.length; offset += 40) {
+    const slice = rows.slice(offset, offset + 40);
+    const statements = slice.map(m => db.prepare("INSERT INTO kalshi_markets (ticker, sport, payload, fetched_at) VALUES (?, ?, ?, ?) ON CONFLICT(ticker) DO UPDATE SET sport=excluded.sport, payload=excluded.payload, fetched_at=excluded.fetched_at")
+      .bind(m.ticker, m.sport, JSON.stringify(m), stamp));
+    if (statements.length) await db.batch(statements);
+  }
+  const completed = [...new Set([...meta.completed, batch])].sort((a,b) => a-b);
+  await db.prepare("UPDATE kalshi_refresh_meta SET completed_json = ?, updated_at = ? WHERE id = 1")
+    .bind(JSON.stringify(completed), new Date().toISOString()).run();
+  return { batch, series_ticker: item.ticker, pages_fetched: result.pagesFetched, more_available: result.hasMore, markets_saved: rows.length, completed: completed.length, total: meta.batch_count, remaining: meta.batch_count - completed.length };
+}
+
+async function d1RefreshStatus(env) {
+  const db = env.KALSHI_DB;
+  if (!db) throw new Error("D1 binding KALSHI_DB is missing.");
+  await ensureD1(db);
+  const meta = await readRefreshMeta(db);
+  if (!meta) return { initialized: false, completed: 0, total: 0, markets_saved: 0 };
+  const count = await db.prepare("SELECT COUNT(*) AS n FROM kalshi_markets").first();
+  return { initialized: true, completed: meta.completed.length, total: meta.batch_count, remaining: meta.batch_count - meta.completed.length, batch_size: meta.batch_size, markets_saved: count?.n || 0, updated_at: meta.updated_at, finished: meta.completed.length === meta.batch_count };
+}
+
+async function d1Markets(env) {
+  const db = env.KALSHI_DB;
+  await ensureD1(db);
+  const rows = await db.prepare("SELECT payload FROM kalshi_markets ORDER BY sport, ticker").all();
+  return (rows.results || []).map(row => JSON.parse(row.payload));
+}
+
 function workbookBuffer(markets, fetchedAt) {
   const wb = XLSX.utils.book_new();
   const dashboard = [
@@ -233,7 +307,32 @@ export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") return new Response(null, { headers: corsHeaders() });
     const url = new URL(request.url);
-    if (url.pathname === "/refresh" && request.method === "GET") return new Response("<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>NFL + NBA Kalshi Excel</title><style>body{font:16px -apple-system,Arial;margin:24px;line-height:1.45}button{font-size:18px;padding:14px 20px;border:0;border-radius:10px;background:#1769aa;color:white}button:disabled{opacity:.6}#status{margin-top:18px;white-space:pre-wrap}</style></head><body><h2>NFL + NBA Kalshi Excel</h2><p>Collects all available market batches and builds one Excel workbook. Keep this page open until the download starts.</p><button id=\"go\">Refresh and download Excel</button><div id=\"status\">Ready.</div><script>const b=document.getElementById(\"go\"),s=document.getElementById(\"status\");const wait=ms=>new Promise(r=>setTimeout(r,ms));async function getBatch(i){let last;for(let attempt=0;attempt<4;attempt++){try{const r=await fetch(location.origin+'/api/markets?batch='+i+'&attempt='+attempt,{cache:\"no-store\"});const raw=await r.text();let d;try{d=JSON.parse(raw)}catch(e){throw Error(\"Batch \"+(i+1)+\": server returned an unreadable response (HTTP \"+r.status+\")\")}if(!r.ok||d.error)throw Error(d.detail||d.error||(\"HTTP \"+r.status));if(!d.diagnostics||!Array.isArray(d.markets))throw Error(\"Batch \"+(i+1)+\": response was missing market data\");return d}catch(e){last=e;if(attempt<3){s.textContent=\"Batch \"+(i+1)+\" had a temporary error. Retrying (\"+(attempt+1)+\"/3)...\";await wait(1200*Math.pow(2,attempt));}}}throw Error(\"Batch \"+(i+1)+\" failed after 4 attempts: \"+(last?.stack||last?.message||String(last)))}b.onclick=async()=>{b.disabled=true;let all=[];try{s.textContent=\"Discovering batches...\";const first=await getBatch(0);const total=first.diagnostics.batch_count;if(!Number.isInteger(total)||total<1)throw Error(\"Server returned an invalid batch count\");for(let i=0;i<total;i++){s.textContent=\"Downloading batch \"+(i+1)+\" of \"+total+\"...\";const d=i===0?first:await getBatch(i);all.push(...d.markets);}const map=new Map();for(const m of all)if(m.ticker)map.set(m.ticker,m);all=[...map.values()];s.textContent=\"Building Excel from \"+all.length.toLocaleString()+\" unique markets...\";s.textContent=\"Sending \"+all.length.toLocaleString()+\" markets to Excel exporter...\";const form=document.createElement(\"form\");form.method=\"POST\";form.action=location.origin+'/export.xlsx';form.style.display=\"none\";const field=document.createElement(\"input\");field.type=\"hidden\";field.name=\"markets\";field.value=JSON.stringify(all);form.appendChild(field);document.body.appendChild(form);form.submit();s.textContent=\"Excel export submitted. Safari should open or download NFL-NBA-Kalshi-Live.xlsx.\";}catch(e){s.textContent=\"Refresh failed: \"+(e?.message||String(e))+\" — tap refresh to try again.\";}finally{b.disabled=false;}};</script></body></html>", { headers: { "content-type": "text/html; charset=utf-8", ...corsHeaders() } });
+    if (url.pathname === "/refresh" && request.method === "GET") return new Response("<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>NFL + NBA Kalshi Excel</title><style>body{font:16px -apple-system,Arial;margin:24px;line-height:1.45}button{font-size:18px;padding:14px 20px;border:0;border-radius:10px;background:#1769aa;color:white;margin:6px 0}button:disabled{opacity:.5}#status{margin-top:18px;white-space:pre-wrap}</style></head><body><h2>NFL + NBA Kalshi Excel</h2><p>Refresh progress is saved on the server. You can leave and return; completed series are retained.</p><button id=\"go\">Start / Resume Refresh</button><div id=\"status\">Checking saved progress...</div><script>const b=document.getElementById(\"go\"),s=document.getElementById(\"status\"),wait=ms=>new Promise(r=>setTimeout(r,ms));async function call(path,method=\"GET\"){const r=await fetch(path,{method,cache:\"no-store\"});const t=await r.text();let d;try{d=JSON.parse(t)}catch(e){throw Error(\"Server returned unreadable response (HTTP \"+r.status+\")\")}if(!r.ok||d.error)throw Error(d.detail||d.error||(\"HTTP \"+r.status));return d}async function status(){return call(\"/api/refresh/status\")}async function run(){b.disabled=true;try{let st=await status();if(!st.initialized||st.finished){s.textContent=\"Preparing a fresh refresh...\";await call(\"/api/refresh/start\",\"POST\");st=await status()}s.textContent=\"Resuming: \"+st.completed+\" of \"+st.total+\" batches complete. \"+st.markets_saved+\" markets saved.\";while(st.remaining>0){let next=st.completed;for(let i=0;i<st.total;i++){if(i>=next){try{const d=await call(\"/api/refresh/batch?batch=\"+i,\"POST\");s.textContent=\"Saved \"+d.completed+\" of \"+d.total+\" series; \"+d.markets_saved+\" markets in latest series.\";break}catch(e){s.textContent=\"Series \"+(i+1)+\" paused: \"+e.message+\". Retrying in 3 seconds...\";await wait(3000);break}}}st=await status()}s.textContent=\"All series saved. Preparing Excel download...\";location.href=\"/download.xlsx\";}catch(e){s.textContent=\"Refresh paused safely: \"+e.message+\". Tap Start / Resume Refresh to continue.\";}finally{b.disabled=false;}}b.onclick=run;status().then(st=>{s.textContent=st.initialized?\"Saved progress: \"+st.completed+\" of \"+st.total+\" series; \"+st.markets_saved+\" markets.\":\"Ready to start.\"}).catch(e=>s.textContent=\"Status check: \"+e.message);</script></body></html>", { headers: { "content-type": "text/html; charset=utf-8", ...corsHeaders() } });
+    if (url.pathname === "/api/refresh/start" && request.method === "POST") {
+      try { return json(await startD1Refresh(env)); }
+      catch (error) { return json({ error: "Could not start refresh", detail: error.message }, 502); }
+    }
+    if (url.pathname === "/api/refresh/status" && request.method === "GET") {
+      try { return json(await d1RefreshStatus(env)); }
+      catch (error) { return json({ error: "Could not read refresh status", detail: error.message }, 502); }
+    }
+    if (url.pathname === "/api/refresh/batch" && request.method === "POST") {
+      try {
+        const batch = Number.parseInt(url.searchParams.get("batch") || "-1", 10);
+        if (!Number.isInteger(batch) || batch < 0) return json({ error: "Invalid batch number" }, 400);
+        return json(await processD1Batch(env, batch));
+      } catch (error) { return json({ error: "Batch failed", detail: error.message }, 502); }
+    }
+    if (url.pathname === "/download.xlsx" && request.method === "GET") {
+      try {
+        const status = await d1RefreshStatus(env);
+        if (!status.initialized || !status.finished) return json({ error: "Refresh is not complete", detail: "Complete all batches before downloading.", progress: status }, 409);
+        const markets = await d1Markets(env);
+        const data = workbookBuffer(markets, new Date().toISOString());
+        return new Response(data, { headers: { ...corsHeaders(), "content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "content-disposition": 'attachment; filename="NFL-NBA-Kalshi-Live.xlsx"', "cache-control": "no-store" } });
+      } catch (error) { return json({ error: "Excel generation failed", detail: error.message }, 502); }
+    }
+
     if (url.pathname === "/export.xlsx" && request.method === "POST") {
       try {
         let body;
@@ -252,7 +351,7 @@ export default {
     }
 
     if (url.pathname === "/" || url.pathname === "/health") {
-      return json({ service: "NFL + NBA Kalshi refresh", build: "6e05b52-small-batches", status: "online", endpoints: ["/refresh", "/api/markets", "/download.xlsx"], note: "Market quotes only; probability and EV model is not yet validated." });
+      return json({ service: "NFL + NBA Kalshi refresh", build: "d1-resumable-refresh-v1", status: "online", endpoints: ["/refresh", "/api/markets", "/download.xlsx"], note: "Market quotes only; probability and EV model is not yet validated." });
     }
     if (url.pathname === "/api/markets" || url.pathname === "/download.xlsx") {
       try {
