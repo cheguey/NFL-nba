@@ -80,8 +80,8 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function getJson(url) {
   let lastError;
-  for (let attempt = 0; attempt < 4; attempt++) {
-    if (attempt > 0) await sleep(1000 * (2 ** (attempt - 1)));
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) await sleep(2000);
     const response = await fetch(url, { headers: { accept: "application/json" } });
     if (response.ok) return response.json();
     const message = `Kalshi returned HTTP ${response.status} for ${new URL(url).pathname}`;
@@ -98,7 +98,7 @@ async function getJson(url) {
 async function fetchSeriesMarkets(base, seriesTicker) {
   let cursor;
   const rows = [];
-  for (let page = 0; page < 20; page++) {
+  for (let page = 0; page < 1; page++) {
     const url = new URL(base + "/markets");
     url.searchParams.set("status", "open");
     url.searchParams.set("limit", "1000");
@@ -124,9 +124,13 @@ async function fetchMarkets(env) {
     throw new Error("Sports series discovery returned no KXNFL/KXNBA series. Series sample: " + JSON.stringify(sample));
   }
 
+  // Keep each request within Cloudflare's per-invocation subrequest budget.
+  // The first release intentionally samples the 20 most relevant series; later
+  // work will add chunked background collection for complete coverage.
+  const selectedSeries = series.slice(0, 20);
   const all = [];
   const seriesCounts = {};
-  for (const item of series) {
+  for (const item of selectedSeries) {
     const markets = await fetchSeriesMarkets(base, item.ticker);
     seriesCounts[item.ticker] = markets.length;
     all.push(...markets);
@@ -137,7 +141,9 @@ async function fetchMarkets(env) {
     markets: [...unique.values()].map(normalize).filter(m => SPORTS.includes(m.sport)),
     diagnostics: {
       sports_series_found: series.length,
-      series_tickers: series.map(s => s.ticker),
+      sports_series_fetched: selectedSeries.length,
+      sports_series_deferred: Math.max(0, series.length - selectedSeries.length),
+      series_tickers: selectedSeries.map(s => s.ticker),
       markets_by_series: seriesCounts,
       raw_market_count: all.length,
     },
