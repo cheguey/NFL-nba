@@ -267,10 +267,10 @@ async function d1RefreshStatus(env) {
   return { initialized: true, completed: meta.completed.length, total: meta.batch_count, remaining: meta.batch_count - meta.completed.length, batch_size: meta.batch_size, markets_saved: count?.n || 0, updated_at: meta.updated_at, finished: meta.completed.length === meta.batch_count };
 }
 
-async function d1Markets(env) {
+async function d1Markets(env, limit = 5000, offset = 0) {
   const db = env.KALSHI_DB;
   await ensureD1(db);
-  const rows = await db.prepare("SELECT payload FROM kalshi_markets ORDER BY sport, ticker").all();
+  const rows = await db.prepare("SELECT payload FROM kalshi_markets ORDER BY sport, ticker LIMIT ? OFFSET ?").bind(limit, offset).all();
   return (rows.results || []).map(row => JSON.parse(row.payload));
 }
 
@@ -323,13 +323,25 @@ export default {
         return json(await processD1Batch(env, batch));
       } catch (error) { return json({ error: "Batch failed", detail: error.message }, 502); }
     }
+    if (url.pathname === "/download" && request.method === "GET") {
+      try {
+        const status = await d1RefreshStatus(env);
+        if (!status.initialized || !status.finished) return json({ error: "Refresh is not complete", detail: "Complete all batches before downloading.", progress: status }, 409);
+        const parts = Math.max(1, Math.ceil(status.markets_saved / 5000));
+        const links = Array.from({length: parts}, (_, i) => '<li><a href="/download.xlsx?part=' + i + '">Download Excel part ' + (i + 1) + ' of ' + parts + '</a></li>').join("");
+        return new Response('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>NFL + NBA Kalshi Excel downloads</title></head><body style="font:17px -apple-system,Arial;margin:24px;line-height:1.5"><h2>Your Kalshi Excel files are ready</h2><p>' + status.markets_saved + ' markets saved. The workbook is split into smaller Excel files to avoid download-generation limits. Each file includes a Live Markets sheet and Read Me sheet.</p><ol>' + links + '</ol></body></html>', {headers:{"content-type":"text/html; charset=utf-8",...corsHeaders()}});
+      } catch (error) { return json({error:"Could not prepare download links",detail:error.message},502); }
+    }
     if (url.pathname === "/download.xlsx" && request.method === "GET") {
       try {
         const status = await d1RefreshStatus(env);
         if (!status.initialized || !status.finished) return json({ error: "Refresh is not complete", detail: "Complete all batches before downloading.", progress: status }, 409);
-        const markets = await d1Markets(env);
+        const partRaw = Number.parseInt(url.searchParams.get("part") || "0", 10);
+        const parts = Math.max(1, Math.ceil(status.markets_saved / 5000));
+        if (!Number.isInteger(partRaw) || partRaw < 0 || partRaw >= parts) return json({error:"Invalid file part",parts},400);
+        const markets = await d1Markets(env, 5000, partRaw * 5000);
         const data = workbookBuffer(markets, new Date().toISOString());
-        return new Response(data, { headers: { ...corsHeaders(), "content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "content-disposition": 'attachment; filename="NFL-NBA-Kalshi-Live.xlsx"', "cache-control": "no-store" } });
+        return new Response(data, { headers: { ...corsHeaders(), "content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "content-disposition": 'attachment; filename="NFL-NBA-Kalshi-Live-Part-' + (partRaw + 1) + '.xlsx"', "cache-control": "no-store" } });
       } catch (error) { return json({ error: "Excel generation failed", detail: error.message }, 502); }
     }
 
