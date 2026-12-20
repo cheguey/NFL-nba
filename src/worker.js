@@ -252,7 +252,7 @@ export default {
     }
 
     if (url.pathname === "/" || url.pathname === "/health") {
-      return json({ service: "NFL + NBA Kalshi refresh", build: "2c4520c-safari-export", status: "online", endpoints: ["/refresh", "/api/markets", "/download.xlsx"], note: "Market quotes only; probability and EV model is not yet validated." });
+      return json({ service: "NFL + NBA Kalshi refresh", build: "location-origin-export-fix", status: "online", endpoints: ["/refresh", "/api/markets", "/download.xlsx"], note: "Market quotes only; probability and EV model is not yet validated." });
     }
     if (url.pathname === "/api/markets" || url.pathname === "/download.xlsx") {
       try {
