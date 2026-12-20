@@ -5,3 +5,8 @@ workers_dev = true
 
 [vars]
 KALSHI_API_BASE = "https://api.elections.kalshi.com/trade-api/v2"
+
+[[d1_databases]]
+binding = "KALSHI_DB"
+database_name = "kalshi-market-cache"
+database_id = "276497bf-d62c-4866-9517-7887c71fb551"
