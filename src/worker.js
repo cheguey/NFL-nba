@@ -94,8 +94,6 @@ function normalize(m) {
   };
 }
 
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-
 async function getJson(url) {
   const response = await fetch(url, { headers: { accept: "application/json" } });
   if (!response.ok) {
@@ -211,12 +209,12 @@ export default {
     if (request.method === "OPTIONS") return new Response(null, { headers: corsHeaders() });
     const url = new URL(request.url);
     if (url.pathname === "/" || url.pathname === "/health") {
-      return json({ service: "NFL + NBA Kalshi refresh", status: "online", endpoints: ["/api/markets", "/download.xlsx"], note: "Market quotes only; probability and EV model is not yet validated." });
+      return json({ service: "NFL + NBA Kalshi refresh", status: "online", endpoints: ["/api/markets", "/api/markets?batch=1", "/download.xlsx", "/download.xlsx?batch=1"], note: "Market quotes only; probability and EV model is not yet validated." });
     }
     if (url.pathname === "/api/markets" || url.pathname === "/download.xlsx") {
       try {
         const requestedBatch = Number.parseInt(url.searchParams.get("batch") || "0", 10);
-        const batch = Number.isFinite(requestedBatch) ? Math.max(0, Math.min(137, requestedBatch)) : 0;
+        const batch = Number.isFinite(requestedBatch) ? Math.max(0, Math.min(9999, requestedBatch)) : 0;
         const result = await cachedFetchMarkets(env, url.origin, batch);
         const fetchedAt = new Date().toISOString();
         if (url.pathname === "/api/markets") {
