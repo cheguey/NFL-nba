@@ -6,7 +6,7 @@ const API_BASE_DEFAULT = "https://api.elections.kalshi.com/trade-api/v2";
 function corsHeaders() {
   return {
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
   };
 }
@@ -114,7 +114,8 @@ async function getJson(url) {
 async function fetchSeriesMarkets(base, seriesTicker) {
   let cursor;
   const rows = [];
-  for (let page = 0; page < 1; page++) {
+  let pagesFetched = 0;
+  for (let page = 0; page < 2; page++) {
     const url = new URL(base + "/markets");
     url.searchParams.set("status", "open");
     url.searchParams.set("limit", "1000");
@@ -123,10 +124,11 @@ async function fetchSeriesMarkets(base, seriesTicker) {
     const payload = await getJson(url);
     const markets = Array.isArray(payload.markets) ? payload.markets : [];
     rows.push(...markets);
+    pagesFetched++;
     cursor = payload.cursor || null;
     if (!cursor || markets.length === 0) break;
   }
-  return rows;
+  return { rows, pagesFetched, hasMore: Boolean(cursor) };
 }
 
 async function fetchMarkets(env, batch = 0) {
@@ -147,12 +149,14 @@ async function fetchMarkets(env, batch = 0) {
   const selectedSeries = series.slice(batch * batchSize, (batch + 1) * batchSize);
   const all = [];
   const seriesCounts = {};
+  const pagination = {};
   for (let i = 0; i < selectedSeries.length; i++) {
     const item = selectedSeries[i];
     if (i > 0) await sleep(150);
-    const markets = await fetchSeriesMarkets(base, item.ticker);
-    seriesCounts[item.ticker] = markets.length;
-    all.push(...markets);
+    const result = await fetchSeriesMarkets(base, item.ticker);
+    seriesCounts[item.ticker] = result.rows.length;
+    pagination[item.ticker] = { pages_fetched: result.pagesFetched, more_available: result.hasMore };
+    all.push(...result.rows);
   }
   const unique = new Map();
   for (const market of all) if (market.ticker) unique.set(market.ticker, market);
@@ -167,6 +171,7 @@ async function fetchMarkets(env, batch = 0) {
       batch_count: batchCount,
       series_tickers: selectedSeries.map(s => s.ticker),
       markets_by_series: seriesCounts,
+      pagination,
       raw_market_count: all.length,
     },
   };
@@ -193,14 +198,14 @@ function workbookBuffer(markets, fetchedAt) {
     ["Markets returned", markets.length],
     ["Important", "Live Kalshi quotes are shown. Model probabilities and EV remain blank until validated sports projections and exact fees are implemented."],
     [],
-    ["Sport", "Market", "Ticker", "YES bid", "YES ask", "NO bid", "NO ask", "Last", "Volume", "Open interest", "Close time", "Model YES", "Model NO", "Net EV YES", "Net EV NO", "Model status"]
+    ["Sport", "Market", "Ticker", "Kalshi link", "YES bid", "YES ask", "NO bid", "NO ask", "Last", "Volume", "Open interest", "Close time", "Model YES", "Model NO", "Net EV YES", "Net EV NO", "Model status"]
   ];
   for (const m of markets) dashboard.push([
-    m.sport, m.title, m.ticker, m.yes_bid, m.yes_ask, m.no_bid, m.no_ask, m.last_price,
-    m.volume, m.open_interest, m.close_time, null, null, null, null, m.model_status
+    m.sport, m.title, m.ticker, { t: "s", v: "Open on Kalshi", l: { Target: `https://kalshi.com/markets/${m.ticker}` } },
+    m.yes_bid, m.yes_ask, m.no_bid, m.no_ask, m.last_price, m.volume, m.open_interest, m.close_time, null, null, null, null, m.model_status
   ]);
   const ws = XLSX.utils.aoa_to_sheet(dashboard);
-  ws["!cols"] = [ {wch:8},{wch:55},{wch:32}, ...Array.from({length:7},()=>({wch:12})), {wch:22}, ...Array.from({length:5},()=>({wch:14})), {wch:48} ];
+  ws["!cols"] = [ {wch:8},{wch:55},{wch:32},{wch:18}, ...Array.from({length:7},()=>({wch:12})), {wch:22}, ...Array.from({length:5},()=>({wch:14})), {wch:48} ];
   XLSX.utils.book_append_sheet(wb, ws, "Live Markets");
   const notes = XLSX.utils.aoa_to_sheet([
     ["READ ME"],
@@ -218,8 +223,19 @@ export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") return new Response(null, { headers: corsHeaders() });
     const url = new URL(request.url);
+    if (url.pathname === "/refresh" && request.method === "GET") return new Response("<!doctype html><html><head><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>NFL + NBA Kalshi Excel</title><style>body{font:16px -apple-system,Arial;margin:24px;line-height:1.45}button{font-size:18px;padding:14px 20px;border:0;border-radius:10px;background:#1769aa;color:white}#status{margin-top:18px;white-space:pre-wrap}</style></head><body><h2>NFL + NBA Kalshi Excel</h2><p>Collects all available market batches and builds one Excel workbook. Keep this page open until the download starts.</p><button id=\"go\">Refresh and download Excel</button><div id=\"status\">Ready.</div><script>const b=document.getElementById(\"go\"),s=document.getElementById(\"status\");b.onclick=async()=>{b.disabled=true;let all=[];try{s.textContent=\"Discovering batches...\";const first=await fetch(\"/api/markets?batch=0\").then(r=>r.json());if(first.error)throw Error(first.detail||first.error);const total=first.diagnostics.batch_count;for(let i=0;i<total;i++){s.textContent=\"Downloading batch \"+(i+1)+\" of \"+total+\"...\";const d=i===0?first:await fetch(\"/api/markets?batch=\"+i).then(r=>r.json());if(d.error)throw Error(d.detail||d.error);all.push(...d.markets);}const map=new Map();for(const m of all)if(m.ticker)map.set(m.ticker,m);all=[...map.values()];s.textContent=\"Building Excel from \"+all.length.toLocaleString()+\" unique markets...\";const out=await fetch(\"/export.xlsx\",{method:\"POST\",headers:{\"content-type\":\"application/json\"},body:JSON.stringify({markets:all})});if(!out.ok){const e=await out.json();throw Error(e.detail||\"Workbook export failed\");}const blob=await out.blob(),a=document.createElement(\"a\"),u=URL.createObjectURL(blob);a.href=u;a.download=\"NFL-NBA-Kalshi-Live.xlsx\";document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000);s.textContent=\"Done. \"+all.length.toLocaleString()+\" unique markets collected. Open the downloaded workbook in Excel.\";}catch(e){s.textContent=\"Refresh failed: \"+e.message+\" — tap refresh to try again.\";}finally{b.disabled=false;}};</script></body></html>", { headers: { "content-type": "text/html; charset=utf-8", ...corsHeaders() } });
+    if (url.pathname === "/export.xlsx" && request.method === "POST") {
+      try {
+        const body = await request.json();
+        if (!Array.isArray(body.markets)) return json({ error: "Invalid export", detail: "Expected markets array" }, 400);
+        const markets = body.markets.filter(m => m && m.ticker && SPORTS.includes(m.sport));
+        const data = workbookBuffer(markets, new Date().toISOString());
+        return new Response(data, { headers: { ...corsHeaders(), "content-type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "content-disposition": "attachment; filename=NFL-NBA-Kalshi-Live.xlsx", "cache-control": "no-store" } });
+      } catch (error) { return json({ error: "Export failed", detail: error.message }, 400); }
+    }
+
     if (url.pathname === "/" || url.pathname === "/health") {
-      return json({ service: "NFL + NBA Kalshi refresh", status: "online", endpoints: ["/api/markets", "/api/markets?batch=1", "/download.xlsx", "/download.xlsx?batch=1"], note: "Market quotes only; probability and EV model is not yet validated." });
+      return json({ service: "NFL + NBA Kalshi refresh", status: "online", endpoints: ["/refresh", "/api/markets", "/download.xlsx"], note: "Market quotes only; probability and EV model is not yet validated." });
     }
     if (url.pathname === "/api/markets" || url.pathname === "/download.xlsx") {
       try {
