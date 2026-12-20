@@ -97,18 +97,29 @@ function normalize(m) {
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function getJson(url) {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const response = await fetch(url, { headers: { accept: "application/json" } });
-    if (response.ok) return response.json();
-    const retryAfter = response.headers.get("Retry-After");
-    if (response.status === 429 && attempt === 0) {
-      const seconds = Number(retryAfter);
-      await sleep(Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds * 1000, 2000) : 750);
+  const maxAttempts = 6;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    let response;
+    try {
+      response = await fetch(url, { headers: { accept: "application/json" } });
+    } catch (error) {
+      if (attempt === maxAttempts - 1) throw new Error(`Kalshi network request failed: ${error.message}`);
+      await sleep(Math.min(1000 * (2 ** attempt), 10000));
       continue;
     }
-    throw new Error(`Kalshi returned HTTP ${response.status} for ${new URL(url).pathname}${retryAfter ? ` (Retry-After: ${retryAfter})` : ""}`);
+    if (response.ok) return response.json();
+    const retryAfter = response.headers.get("Retry-After");
+    if (response.status === 429 && attempt < maxAttempts - 1) {
+      const seconds = Number(retryAfter);
+      const dateDelay = Number.isNaN(seconds) && retryAfter ? Date.parse(retryAfter) - Date.now() : NaN;
+      const requestedDelay = Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : dateDelay;
+      const backoff = Math.min(1000 * (2 ** attempt), 10000);
+      await sleep(Math.min(15000, Math.max(backoff, Number.isFinite(requestedDelay) && requestedDelay > 0 ? requestedDelay : 0)));
+      continue;
+    }
+    throw new Error(`Kalshi returned HTTP ${response.status} for ${new URL(url).pathname}${retryAfter ? ` (Retry-After: ${retryAfter})` : ""} after ${attempt + 1} attempt(s)`);
   }
-  throw new Error("Kalshi request failed after one rate-limit retry");
+  throw new Error("Kalshi request failed after six attempts");
 }
 
 async function fetchSeriesMarkets(base, seriesTicker) {
@@ -151,7 +162,7 @@ async function fetchMarkets(env, batch = 0) {
   const pagination = {};
   for (let i = 0; i < selectedSeries.length; i++) {
     const item = selectedSeries[i];
-    if (i > 0) await sleep(150);
+    if (i > 0) await sleep(400);
     const result = await fetchSeriesMarkets(base, item.ticker);
     seriesCounts[item.ticker] = result.rows.length;
     pagination[item.ticker] = { pages_fetched: result.pagesFetched, more_available: result.hasMore };
