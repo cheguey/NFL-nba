@@ -79,20 +79,12 @@ function normalize(m) {
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function getJson(url) {
-  let lastError;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    if (attempt > 0) await sleep(2000);
-    const response = await fetch(url, { headers: { accept: "application/json" } });
-    if (response.ok) return response.json();
-    const message = `Kalshi returned HTTP ${response.status} for ${new URL(url).pathname}`;
-    if (response.status !== 429 && response.status < 500) throw new Error(message);
-    lastError = new Error(message);
-    if (response.status === 429) {
-      const retryAfter = Number(response.headers.get("Retry-After"));
-      if (Number.isFinite(retryAfter) && retryAfter > 0) await sleep(Math.min(retryAfter * 1000, 10000));
-    }
+  const response = await fetch(url, { headers: { accept: "application/json" } });
+  if (!response.ok) {
+    const retryAfter = response.headers.get("Retry-After");
+    throw new Error(`Kalshi returned HTTP ${response.status} for ${new URL(url).pathname}${retryAfter ? ` (Retry-After: ${retryAfter})` : ""}`);
   }
-  throw lastError || new Error("Kalshi request failed after retries");
+  return response.json();
 }
 
 async function fetchSeriesMarkets(base, seriesTicker) {
@@ -104,7 +96,6 @@ async function fetchSeriesMarkets(base, seriesTicker) {
     url.searchParams.set("limit", "1000");
     url.searchParams.set("series_ticker", seriesTicker);
     if (cursor) url.searchParams.set("cursor", cursor);
-    await sleep(350);
     const payload = await getJson(url);
     const markets = Array.isArray(payload.markets) ? payload.markets : [];
     rows.push(...markets);
@@ -124,10 +115,9 @@ async function fetchMarkets(env) {
     throw new Error("Sports series discovery returned no KXNFL/KXNBA series. Series sample: " + JSON.stringify(sample));
   }
 
-  // Keep each request within Cloudflare's per-invocation subrequest budget.
-  // The first release intentionally samples the 20 most relevant series; later
-  // work will add chunked background collection for complete coverage.
-  const selectedSeries = series.slice(0, 20);
+  // Strictly cap this diagnostic fetch to avoid exhausting Cloudflare's
+  // per-invocation subrequest budget. Full coverage needs scheduled chunking.
+  const selectedSeries = series.slice(0, 5);
   const all = [];
   const seriesCounts = {};
   for (const item of selectedSeries) {
