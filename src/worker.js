@@ -76,10 +76,23 @@ function normalize(m) {
   };
 }
 
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
 async function getJson(url) {
-  const response = await fetch(url, { headers: { accept: "application/json" } });
-  if (!response.ok) throw new Error(`Kalshi returned HTTP ${response.status} for ${new URL(url).pathname}`);
-  return response.json();
+  let lastError;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (attempt > 0) await sleep(1000 * (2 ** (attempt - 1)));
+    const response = await fetch(url, { headers: { accept: "application/json" } });
+    if (response.ok) return response.json();
+    const message = `Kalshi returned HTTP ${response.status} for ${new URL(url).pathname}`;
+    if (response.status !== 429 && response.status < 500) throw new Error(message);
+    lastError = new Error(message);
+    if (response.status === 429) {
+      const retryAfter = Number(response.headers.get("Retry-After"));
+      if (Number.isFinite(retryAfter) && retryAfter > 0) await sleep(Math.min(retryAfter * 1000, 10000));
+    }
+  }
+  throw lastError || new Error("Kalshi request failed after retries");
 }
 
 async function fetchSeriesMarkets(base, seriesTicker) {
@@ -91,6 +104,7 @@ async function fetchSeriesMarkets(base, seriesTicker) {
     url.searchParams.set("limit", "1000");
     url.searchParams.set("series_ticker", seriesTicker);
     if (cursor) url.searchParams.set("cursor", cursor);
+    await sleep(350);
     const payload = await getJson(url);
     const markets = Array.isArray(payload.markets) ? payload.markets : [];
     rows.push(...markets);
@@ -128,6 +142,19 @@ async function fetchMarkets(env) {
       raw_market_count: all.length,
     },
   };
+}
+
+async function cachedFetchMarkets(env, origin) {
+  const cache = caches.default;
+  const cacheKey = new Request(origin + "/__internal/kalshi-markets-cache-v1");
+  const cached = await cache.match(cacheKey);
+  if (cached) return cached.json();
+
+  const result = await fetchMarkets(env);
+  await cache.put(cacheKey, new Response(JSON.stringify(result), {
+    headers: { "content-type": "application/json", "cache-control": "public, max-age=240" },
+  }));
+  return result;
 }
 
 function workbookBuffer(markets, fetchedAt) {
@@ -168,7 +195,7 @@ export default {
     }
     if (url.pathname === "/api/markets" || url.pathname === "/download.xlsx") {
       try {
-        const result = await fetchMarkets(env);
+        const result = await cachedFetchMarkets(env, url.origin);
         const fetchedAt = new Date().toISOString();
         if (url.pathname === "/api/markets") {
           return json({ fetched_at: fetchedAt, count: result.markets.length, diagnostics: result.diagnostics, markets: result.markets });
