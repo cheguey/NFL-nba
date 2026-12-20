@@ -97,12 +97,18 @@ function normalize(m) {
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function getJson(url) {
-  const response = await fetch(url, { headers: { accept: "application/json" } });
-  if (!response.ok) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await fetch(url, { headers: { accept: "application/json" } });
+    if (response.ok) return response.json();
     const retryAfter = response.headers.get("Retry-After");
+    if (response.status === 429 && attempt === 0) {
+      const seconds = Number(retryAfter);
+      await sleep(Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds * 1000, 2000) : 750);
+      continue;
+    }
     throw new Error(`Kalshi returned HTTP ${response.status} for ${new URL(url).pathname}${retryAfter ? ` (Retry-After: ${retryAfter})` : ""}`);
   }
-  return response.json();
+  throw new Error("Kalshi request failed after one rate-limit retry");
 }
 
 async function fetchSeriesMarkets(base, seriesTicker) {
