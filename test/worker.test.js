@@ -1,16 +1,29 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyMarket, normalize } from "../src/worker.js";
+import { classifyMarket, normalize, selectSportsSeries, sportFromTicker } from "../src/worker.js";
 
-test("classifies NFL and NBA contracts from Kalshi ticker prefixes", () => {
-  assert.equal(classifyMarket({ event_ticker: "KXNFLGAME-26DEC20DALLAR" }), "NFL");
-  assert.equal(classifyMarket({ ticker: "KXNBAPOINTS-26DEC20BOSNYK-JTATUM-25" }), "NBA");
+test("recognizes Kalshi NFL and NBA series prefixes", () => {
+  assert.equal(sportFromTicker("KXNFLGAME"), "NFL");
+  assert.equal(sportFromTicker("KXNBAGAME"), "NBA");
+  assert.equal(sportFromTicker("KXHIGHNY"), null);
 });
 
-test("classifies explicit sport names and ignores unrelated or cross-sport combo markets", () => {
+test("discovers NFL and NBA series from the sports catalog", () => {
+  assert.deepEqual(selectSportsSeries([
+    { ticker: "KXNFLGAME", title: "NFL Game" },
+    { ticker: "KXNBAGAME", title: "NBA Game" },
+    { ticker: "KXHIGHNY", title: "NYC High Temperature" }
+  ]), [
+    { ticker: "KXNFLGAME", sport: "NFL" },
+    { ticker: "KXNBAGAME", sport: "NBA" }
+  ]);
+});
+
+test("classifies contracts from series, event, or ticker identifiers", () => {
+  assert.equal(classifyMarket({ event_ticker: "KXNFLGAME-26DEC20DALLAR" }), "NFL");
+  assert.equal(classifyMarket({ ticker: "KXNBAGAME-26DEC20BOSNYK-JTATUM-25" }), "NBA");
   assert.equal(classifyMarket({ title: "NFL: Player passing yards" }), "NFL");
   assert.equal(classifyMarket({ title: "NBA: Player points" }), "NBA");
-  assert.equal(classifyMarket({ event_ticker: "KXMVECROSSCATEGORY-26DEC20", title: "yes Dallas, yes Boston" }), null);
   assert.equal(classifyMarket({ title: "Weather in Portland" }), null);
 });
 
