@@ -1,6 +1,7 @@
 import * as XLSX from "xlsx";
 
 const SPORTS = ["NFL", "NBA"];
+const API_BASE_DEFAULT = "https://api.elections.kalshi.com/trade-api/v2";
 
 function corsHeaders() {
   return {
@@ -17,23 +18,29 @@ function json(data, status = 200) {
   });
 }
 
-function classifyMarket(m) {
-  // Kalshi sports series/event tickers use prefixes such as KXNFLGAME and KXNBAGAME.
-  // Check structured identifiers first; word-boundary matching alone misses these.
-  const identifiers = [m.series_ticker, m.event_ticker, m.ticker]
-    .filter(Boolean).map(value => String(value).toUpperCase());
-  const hasNFLIdentifier = identifiers.some(value => value.startsWith("KXNFL"));
-  const hasNBAIdentifier = identifiers.some(value => value.startsWith("KXNBA"));
-  if (hasNFLIdentifier && !hasNBAIdentifier) return "NFL";
-  if (hasNBAIdentifier && !hasNFLIdentifier) return "NBA";
-  // Do not classify cross-category combo markets as a single sport.
-  if (hasNFLIdentifier || hasNBAIdentifier) return null;
+function sportFromTicker(value) {
+  const ticker = String(value || "").toUpperCase();
+  if (ticker.startsWith("KXNFL")) return "NFL";
+  if (ticker.startsWith("KXNBA")) return "NBA";
+  return null;
+}
 
+function classifyMarket(m) {
+  const identifiers = [m.series_ticker, m.event_ticker, m.ticker];
+  const sports = [...new Set(identifiers.map(sportFromTicker).filter(Boolean))];
+  if (sports.length === 1) return sports[0];
+  if (sports.length > 1) return null;
   const text = [m.title, m.subtitle, m.category, m.sport]
     .filter(Boolean).join(" ").toUpperCase();
   if (/\bNBA\b|BASKETBALL/.test(text)) return "NBA";
   if (/\bNFL\b|FOOTBALL/.test(text)) return "NFL";
   return null;
+}
+
+function selectSportsSeries(series) {
+  return (Array.isArray(series) ? series : [])
+    .filter(s => sportFromTicker(s.ticker))
+    .map(s => ({ ticker: s.ticker, sport: sportFromTicker(s.ticker) }));
 }
 
 function dollars(value) {
@@ -43,18 +50,17 @@ function dollars(value) {
 }
 
 function normalize(m) {
-  const yesAsk = dollars(m.yes_ask_dollars ?? m.yes_ask);
-  const noAsk = dollars(m.no_ask_dollars ?? m.no_ask);
   return {
     sport: classifyMarket(m),
     ticker: m.ticker ?? "",
     event_ticker: m.event_ticker ?? "",
+    series_ticker: m.series_ticker ?? "",
     title: m.title ?? m.subtitle ?? "",
     status: m.status ?? "",
     yes_bid: dollars(m.yes_bid_dollars ?? m.yes_bid),
-    yes_ask: yesAsk,
+    yes_ask: dollars(m.yes_ask_dollars ?? m.yes_ask),
     no_bid: dollars(m.no_bid_dollars ?? m.no_bid),
-    no_ask: noAsk,
+    no_ask: dollars(m.no_ask_dollars ?? m.no_ask),
     last_price: dollars(m.last_price_dollars ?? m.last_price),
     volume: dollars(m.volume_fp ?? m.volume),
     open_interest: dollars(m.open_interest_fp ?? m.open_interest),
@@ -70,24 +76,58 @@ function normalize(m) {
   };
 }
 
-async function fetchMarkets(env) {
-  const base = (env.KALSHI_API_BASE || "https://api.elections.kalshi.com/trade-api/v2").replace(/\/$/, "");
+async function getJson(url) {
+  const response = await fetch(url, { headers: { accept: "application/json" } });
+  if (!response.ok) throw new Error(`Kalshi returned HTTP ${response.status} for ${new URL(url).pathname}`);
+  return response.json();
+}
+
+async function fetchSeriesMarkets(base, seriesTicker) {
   let cursor;
   const rows = [];
-  for (let page = 0; page < 10; page++) {
+  for (let page = 0; page < 20; page++) {
     const url = new URL(base + "/markets");
     url.searchParams.set("status", "open");
     url.searchParams.set("limit", "1000");
+    url.searchParams.set("series_ticker", seriesTicker);
     if (cursor) url.searchParams.set("cursor", cursor);
-    const response = await fetch(url, { headers: { accept: "application/json" } });
-    if (!response.ok) throw new Error(`Kalshi returned HTTP ${response.status}`);
-    const payload = await response.json();
+    const payload = await getJson(url);
     const markets = Array.isArray(payload.markets) ? payload.markets : [];
     rows.push(...markets);
     cursor = payload.cursor || null;
     if (!cursor || markets.length === 0) break;
   }
-  return rows.map(normalize).filter(m => SPORTS.includes(m.sport));
+  return rows;
+}
+
+async function fetchMarkets(env) {
+  const base = (env.KALSHI_API_BASE || API_BASE_DEFAULT).replace(/\/$/, "");
+  const seriesPayload = await getJson(base + "/series?category=Sports");
+  const series = selectSportsSeries(seriesPayload.series);
+  if (!series.length) {
+    const sample = (Array.isArray(seriesPayload.series) ? seriesPayload.series : [])
+      .slice(0, 12).map(s => ({ ticker: s.ticker, title: s.title, category: s.category }));
+    throw new Error("Sports series discovery returned no KXNFL/KXNBA series. Series sample: " + JSON.stringify(sample));
+  }
+
+  const all = [];
+  const seriesCounts = {};
+  for (const item of series) {
+    const markets = await fetchSeriesMarkets(base, item.ticker);
+    seriesCounts[item.ticker] = markets.length;
+    all.push(...markets);
+  }
+  const unique = new Map();
+  for (const market of all) if (market.ticker) unique.set(market.ticker, market);
+  return {
+    markets: [...unique.values()].map(normalize).filter(m => SPORTS.includes(m.sport)),
+    diagnostics: {
+      sports_series_found: series.length,
+      series_tickers: series.map(s => s.ticker),
+      markets_by_series: seriesCounts,
+      raw_market_count: all.length,
+    },
+  };
 }
 
 function workbookBuffer(markets, fetchedAt) {
@@ -128,10 +168,12 @@ export default {
     }
     if (url.pathname === "/api/markets" || url.pathname === "/download.xlsx") {
       try {
-        const markets = await fetchMarkets(env);
+        const result = await fetchMarkets(env);
         const fetchedAt = new Date().toISOString();
-        if (url.pathname === "/api/markets") return json({ fetched_at: fetchedAt, count: markets.length, markets });
-        const data = workbookBuffer(markets, fetchedAt);
+        if (url.pathname === "/api/markets") {
+          return json({ fetched_at: fetchedAt, count: result.markets.length, diagnostics: result.diagnostics, markets: result.markets });
+        }
+        const data = workbookBuffer(result.markets, fetchedAt);
         return new Response(data, {
           headers: {
             ...corsHeaders(),
@@ -148,4 +190,4 @@ export default {
   },
 };
 
-export { classifyMarket, normalize };
+export { classifyMarket, normalize, selectSportsSeries, sportFromTicker };
