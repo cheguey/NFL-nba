@@ -141,9 +141,8 @@ async function fetchMarkets(env, batch = 0) {
     throw new Error("Sports series discovery returned no KXNFL/KXNBA series. Series sample: " + JSON.stringify(sample));
   }
 
-  // Each request processes only five series to stay comfortably below the
-  // Worker subrequest ceiling. The batch query parameter exposes the remaining
-  // catalog across separate invocations rather than silently dropping it.
+  // Each request processes 20 series and up to two market pages per series.
+  // The refresh page calls batches sequentially to stay below Worker subrequest limits.
   const batchSize = 20;
   const batchCount = Math.ceil(series.length / batchSize);
   const selectedSeries = series.slice(batch * batchSize, (batch + 1) * batchSize);
@@ -179,7 +178,7 @@ async function fetchMarkets(env, batch = 0) {
 
 async function cachedFetchMarkets(env, origin, batch = 0) {
   const cache = caches.default;
-  const cacheKey = new Request(origin + "/__internal/kalshi-markets-cache-v2?batch=" + batch);
+  const cacheKey = new Request(origin + "/__internal/kalshi-markets-cache-v3?batch=" + batch);
   const cached = await cache.match(cacheKey);
   if (cached) return cached.json();
 
