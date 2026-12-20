@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { classifyMarket, normalize, selectSportsSeries, sportFromTicker } from "../src/worker.js";
+import { classifyMarket, normalize, selectSportsSeries, sportFromTicker, seriesPriority } from "../src/worker.js";
 
 test("recognizes Kalshi NFL and NBA series prefixes", () => {
   assert.equal(sportFromTicker("KXNFLGAME"), "NFL");
@@ -14,9 +14,14 @@ test("discovers NFL and NBA series from the sports catalog", () => {
     { ticker: "KXNBAGAME", title: "NBA Game" },
     { ticker: "KXHIGHNY", title: "NYC High Temperature" }
   ]), [
-    { ticker: "KXNFLGAME", sport: "NFL" },
-    { ticker: "KXNBAGAME", sport: "NBA" }
+    { ticker: "KXNBAGAME", title: "NBA Game", sport: "NBA", priority: 60 },
+    { ticker: "KXNFLGAME", title: "NFL Game", sport: "NFL", priority: 60 }
   ]);
+});
+
+test("prioritizes player props and game markets over season awards", () => {
+  assert.ok(seriesPriority({ ticker: "KXNBAPLAYERPTS", title: "Player points" }) >
+    seriesPriority({ ticker: "KXNBAALLSTARS", title: "All-Star selection" }));
 });
 
 test("classifies contracts from series, event, or ticker identifiers", () => {
