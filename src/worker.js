@@ -18,11 +18,22 @@ function json(data, status = 200) {
 }
 
 function classifyMarket(m) {
-  const text = [m.title, m.subtitle, m.ticker, m.event_ticker, m.series_ticker, m.category]
+  // Kalshi sports series/event tickers use prefixes such as KXNFLGAME and KXNBAGAME.
+  // Check structured identifiers first; word-boundary matching alone misses these.
+  const identifiers = [m.series_ticker, m.event_ticker, m.ticker]
+    .filter(Boolean).map(value => String(value).toUpperCase());
+  const hasNFLIdentifier = identifiers.some(value => value.startsWith("KXNFL"));
+  const hasNBAIdentifier = identifiers.some(value => value.startsWith("KXNBA"));
+  if (hasNFLIdentifier && !hasNBAIdentifier) return "NFL";
+  if (hasNBAIdentifier && !hasNFLIdentifier) return "NBA";
+  // Do not classify cross-category combo markets as a single sport.
+  if (hasNFLIdentifier || hasNBAIdentifier) return null;
+
+  const text = [m.title, m.subtitle, m.category, m.sport]
     .filter(Boolean).join(" ").toUpperCase();
-  const sport = /\bNBA\b|BASKETBALL/.test(text) ? "NBA"
-    : /\bNFL\b|FOOTBALL/.test(text) ? "NFL" : null;
-  return sport;
+  if (/\bNBA\b|BASKETBALL/.test(text)) return "NBA";
+  if (/\bNFL\b|FOOTBALL/.test(text)) return "NFL";
+  return null;
 }
 
 function dollars(value) {
