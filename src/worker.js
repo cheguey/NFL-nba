@@ -94,6 +94,8 @@ function normalize(m) {
   };
 }
 
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
 async function getJson(url) {
   const response = await fetch(url, { headers: { accept: "application/json" } });
   if (!response.ok) {
@@ -134,12 +136,14 @@ async function fetchMarkets(env, batch = 0) {
   // Each request processes only five series to stay comfortably below the
   // Worker subrequest ceiling. The batch query parameter exposes the remaining
   // catalog across separate invocations rather than silently dropping it.
-  const batchSize = 5;
+  const batchSize = 20;
   const batchCount = Math.ceil(series.length / batchSize);
   const selectedSeries = series.slice(batch * batchSize, (batch + 1) * batchSize);
   const all = [];
   const seriesCounts = {};
-  for (const item of selectedSeries) {
+  for (let i = 0; i < selectedSeries.length; i++) {
+    const item = selectedSeries[i];
+    if (i > 0) await sleep(150);
     const markets = await fetchSeriesMarkets(base, item.ticker);
     seriesCounts[item.ticker] = markets.length;
     all.push(...markets);
@@ -214,7 +218,7 @@ export default {
     if (url.pathname === "/api/markets" || url.pathname === "/download.xlsx") {
       try {
         const requestedBatch = Number.parseInt(url.searchParams.get("batch") || "0", 10);
-        const batch = Number.isFinite(requestedBatch) ? Math.max(0, Math.min(9999, requestedBatch)) : 0;
+        const batch = Number.isFinite(requestedBatch) ? Math.max(0, Math.min(999, requestedBatch)) : 0;
         const result = await cachedFetchMarkets(env, url.origin, batch);
         const fetchedAt = new Date().toISOString();
         if (url.pathname === "/api/markets") {
