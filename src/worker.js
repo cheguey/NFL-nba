@@ -37,10 +37,28 @@ function classifyMarket(m) {
   return null;
 }
 
+function seriesPriority(s) {
+  const text = [s.ticker, s.title, s.category, ...(Array.isArray(s.tags) ? s.tags : [])]
+    .filter(Boolean).join(" ").toUpperCase();
+  let score = 0;
+  if (/PLAYER|PASSING|RUSHING|RECEIVING|REBOUNDS?|ASSISTS?|POINTS|THREES|3PT|STEALS|BLOCKS|TURNOVERS|PRA|P\+R|P\+A|R\+A/.test(text)) score += 100;
+  if (/GAME|MATCHUP|MONEYLINE|SPREAD|TOTAL|TEAMPTS|TEAM.?TOTAL|QUARTER|HALF|1Q|2Q|3Q|4Q|1H|2H/.test(text)) score += 60;
+  if (/ALT|ALTERNATE|MARGIN|WINNER|TO.?SCORE/.test(text)) score += 25;
+  if (/ALL.?STAR|MVP|AWARD|DRAFT|CHAMPION|SEASON.?WINS|PLAYOFF/.test(text)) score -= 80;
+  if (/TIE|HIGHEST.?SCORING.?TEAM/.test(text)) score -= 30;
+  return score;
+}
+
 function selectSportsSeries(series) {
   return (Array.isArray(series) ? series : [])
     .filter(s => sportFromTicker(s.ticker))
-    .map(s => ({ ticker: s.ticker, sport: sportFromTicker(s.ticker) }));
+    .map(s => ({
+      ticker: s.ticker,
+      title: s.title ?? "",
+      sport: sportFromTicker(s.ticker),
+      priority: seriesPriority(s),
+    }))
+    .sort((a, b) => b.priority - a.priority || a.ticker.localeCompare(b.ticker));
 }
 
 function dollars(value) {
@@ -105,7 +123,7 @@ async function fetchSeriesMarkets(base, seriesTicker) {
   return rows;
 }
 
-async function fetchMarkets(env) {
+async function fetchMarkets(env, batch = 0) {
   const base = (env.KALSHI_API_BASE || API_BASE_DEFAULT).replace(/\/$/, "");
   const seriesPayload = await getJson(base + "/series?category=Sports");
   const series = selectSportsSeries(seriesPayload.series);
@@ -115,9 +133,12 @@ async function fetchMarkets(env) {
     throw new Error("Sports series discovery returned no KXNFL/KXNBA series. Series sample: " + JSON.stringify(sample));
   }
 
-  // Strictly cap this diagnostic fetch to avoid exhausting Cloudflare's
-  // per-invocation subrequest budget. Full coverage needs scheduled chunking.
-  const selectedSeries = series.slice(0, 5);
+  // Each request processes only five series to stay comfortably below the
+  // Worker subrequest ceiling. The batch query parameter exposes the remaining
+  // catalog across separate invocations rather than silently dropping it.
+  const batchSize = 5;
+  const batchCount = Math.ceil(series.length / batchSize);
+  const selectedSeries = series.slice(batch * batchSize, (batch + 1) * batchSize);
   const all = [];
   const seriesCounts = {};
   for (const item of selectedSeries) {
@@ -132,7 +153,10 @@ async function fetchMarkets(env) {
     diagnostics: {
       sports_series_found: series.length,
       sports_series_fetched: selectedSeries.length,
-      sports_series_deferred: Math.max(0, series.length - selectedSeries.length),
+      sports_series_deferred: Math.max(0, series.length - ((batch + 1) * batchSize)),
+      batch,
+      batch_size: batchSize,
+      batch_count: batchCount,
       series_tickers: selectedSeries.map(s => s.ticker),
       markets_by_series: seriesCounts,
       raw_market_count: all.length,
@@ -140,13 +164,13 @@ async function fetchMarkets(env) {
   };
 }
 
-async function cachedFetchMarkets(env, origin) {
+async function cachedFetchMarkets(env, origin, batch = 0) {
   const cache = caches.default;
-  const cacheKey = new Request(origin + "/__internal/kalshi-markets-cache-v1");
+  const cacheKey = new Request(origin + "/__internal/kalshi-markets-cache-v2?batch=" + batch);
   const cached = await cache.match(cacheKey);
   if (cached) return cached.json();
 
-  const result = await fetchMarkets(env);
+  const result = await fetchMarkets(env, batch);
   await cache.put(cacheKey, new Response(JSON.stringify(result), {
     headers: { "content-type": "application/json", "cache-control": "public, max-age=240" },
   }));
@@ -191,7 +215,9 @@ export default {
     }
     if (url.pathname === "/api/markets" || url.pathname === "/download.xlsx") {
       try {
-        const result = await cachedFetchMarkets(env, url.origin);
+        const requestedBatch = Number.parseInt(url.searchParams.get("batch") || "0", 10);
+        const batch = Number.isFinite(requestedBatch) ? Math.max(0, Math.min(137, requestedBatch)) : 0;
+        const result = await cachedFetchMarkets(env, url.origin, batch);
         const fetchedAt = new Date().toISOString();
         if (url.pathname === "/api/markets") {
           return json({ fetched_at: fetchedAt, count: result.markets.length, diagnostics: result.diagnostics, markets: result.markets });
@@ -213,4 +239,4 @@ export default {
   },
 };
 
-export { classifyMarket, normalize, selectSportsSeries, sportFromTicker };
+export { classifyMarket, normalize, selectSportsSeries, sportFromTicker, seriesPriority };
