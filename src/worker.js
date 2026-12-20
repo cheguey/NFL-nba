@@ -97,7 +97,7 @@ function normalize(m) {
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function getJson(url) {
-  const maxAttempts = 6;
+  const maxAttempts = 3;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     let response;
     try {
@@ -119,7 +119,7 @@ async function getJson(url) {
     }
     throw new Error(`Kalshi returned HTTP ${response.status} for ${new URL(String(url), "https://api.elections.kalshi.com").pathname}${retryAfter ? ` (Retry-After: ${retryAfter})` : ""} after ${attempt + 1} attempt(s)`);
   }
-  throw new Error("Kalshi request failed after six attempts");
+  throw new Error("Kalshi request failed after three attempts");
 }
 
 async function fetchSeriesMarkets(base, seriesTicker) {
@@ -152,9 +152,9 @@ async function fetchMarkets(env, batch = 0) {
     throw new Error("Sports series discovery returned no KXNFL/KXNBA series. Series sample: " + JSON.stringify(sample));
   }
 
-  // Each request processes 20 series and up to two market pages per series.
-  // The refresh page calls batches sequentially to stay below Worker subrequest limits.
-  const batchSize = 20;
+  // Keep each Worker invocation safely below Cloudflare's subrequest ceiling,
+  // including bounded retries and up to two market pages per series.
+  const batchSize = 6;
   const batchCount = Math.ceil(series.length / batchSize);
   const selectedSeries = series.slice(batch * batchSize, (batch + 1) * batchSize);
   const all = [];
@@ -189,7 +189,7 @@ async function fetchMarkets(env, batch = 0) {
 
 async function cachedFetchMarkets(env, origin, batch = 0) {
   const cache = caches.default;
-  const cacheKey = new Request(origin + "/__internal/kalshi-markets-cache-v4?batch=" + batch);
+  const cacheKey = new Request(origin + "/__internal/kalshi-markets-cache-v5?batch=" + batch);
   const cached = await cache.match(cacheKey);
   if (cached) return cached.json();
 
