@@ -356,22 +356,25 @@ export default {
               const rows = await d1Markets(env, 1000, offset);
               if (!rows.length) { finished = true; controller.close(); return; }
               offset += rows.length;
-              pending = rows.map(m => [
-                m.sport, m.title, m.ticker,
-                '=HYPERLINK("https://kalshi.com/markets/' + String(m.ticker || "").replace(/"/g, '""') + '","Open on Kalshi")',
-                m.yes_bid, m.yes_ask, m.no_bid, m.no_ask, m.last_price, m.volume, m.open_interest, m.close_time,
-                "", "", "", "", m.model_status, m.fetched_at,
-                m.yes_ask == null ? "" : "=F" + (offset - rows.length + rows.indexOf(m) + 2),
-                m.no_ask == null ? "" : "=H" + (offset - rows.length + rows.indexOf(m) + 2),
-                m.yes_ask == null ? "" : "=ROUNDUP(0.07*F" + (offset - rows.length + rows.indexOf(m) + 2) + "*(1-F" + (offset - rows.length + rows.indexOf(m) + 2) + "),4)",
-                m.no_ask == null ? "" : "=ROUNDUP(0.07*H" + (offset - rows.length + rows.indexOf(m) + 2) + "*(1-H" + (offset - rows.length + rows.indexOf(m) + 2) + "),4)",
-                m.yes_ask == null ? "" : "=IF(F" + (offset - rows.length + rows.indexOf(m) + 2) + "=\\\"\\\",\\\"\\\",F" + (offset - rows.length + rows.indexOf(m) + 2) + "+U" + (offset - rows.length + rows.indexOf(m) + 2) + ")",
-                m.no_ask == null ? "" : "=IF(H" + (offset - rows.length + rows.indexOf(m) + 2) + "=\\\"\\\",\\\"\\\",H" + (offset - rows.length + rows.indexOf(m) + 2) + "+V" + (offset - rows.length + rows.indexOf(m) + 2) + ")",
-                "=IF(OR(M" + (offset - rows.length + rows.indexOf(m) + 2) + "=\\\"\\\",F" + (offset - rows.length + rows.indexOf(m) + 2) + "=\\\"\\\"),\\\"\\\",M" + (offset - rows.length + rows.indexOf(m) + 2) + "*(1-F" + (offset - rows.length + rows.indexOf(m) + 2) + ")-(1-M" + (offset - rows.length + rows.indexOf(m) + 2) + ")*F" + (offset - rows.length + rows.indexOf(m) + 2) + "-U" + (offset - rows.length + rows.indexOf(m) + 2) + ")",
-                "=IF(OR(N" + (offset - rows.length + rows.indexOf(m) + 2) + "=\\\"\\\",H" + (offset - rows.length + rows.indexOf(m) + 2) + "=\\\"\\\"),\\\"\\\",N" + (offset - rows.length + rows.indexOf(m) + 2) + "*(1-H" + (offset - rows.length + rows.indexOf(m) + 2) + ")-(1-N" + (offset - rows.length + rows.indexOf(m) + 2) + ")*H" + (offset - rows.length + rows.indexOf(m) + 2) + "-V" + (offset - rows.length + rows.indexOf(m) + 2) + ")",
-                "=IF(O" + (offset - rows.length + rows.indexOf(m) + 2) + "=\\\"\\\",\\\"\\\",RANK.EQ(O" + (offset - rows.length + rows.indexOf(m) + 2) + ",O:O,0))",
-                "=IF(P" + (offset - rows.length + rows.indexOf(m) + 2) + "=\\\"\\\",\\\"\\\",RANK.EQ(P" + (offset - rows.length + rows.indexOf(m) + 2) + ",P:P,0))"
-              ].map(csvCell).join(",")).join("\\r\\n") + "\\r\\n";
+              pending = rows.map((m, i) => {
+                const r = offset - rows.length + i + 2;
+                return [
+                  m.sport, m.title, m.ticker,
+                  '=HYPERLINK("https://kalshi.com/markets/' + String(m.ticker || "").replace(/"/g, '""') + '","Open on Kalshi")',
+                  m.yes_bid, m.yes_ask, m.no_bid, m.no_ask, m.last_price, m.volume, m.open_interest, m.close_time,
+                  "", "", "", "", m.model_status, m.fetched_at,
+                  m.yes_ask == null ? "" : "=F" + r,
+                  m.no_ask == null ? "" : "=H" + r,
+                  m.yes_ask == null ? "" : "=ROUNDUP(0.07*F" + r + "*(1-F" + r + "),4)",
+                  m.no_ask == null ? "" : "=ROUNDUP(0.07*H" + r + "*(1-H" + r + "),4)",
+                  m.yes_ask == null ? "" : "=IF(ISNUMBER(F" + r + "),F" + r + "+U" + r + ",\"\")",
+                  m.no_ask == null ? "" : "=IF(ISNUMBER(H" + r + "),H" + r + "+V" + r + ",\"\")",
+                  "=IF(ISNUMBER(M" + r + "),M" + r + "*(1-F" + r + ")-(1-M" + r + ")*F" + r + "-U" + r + ",\"\")",
+                  "=IF(ISNUMBER(N" + r + "),N" + r + "*(1-H" + r + ")-(1-N" + r + ")*H" + r + "-V" + r + ",\"\")",
+                  "=IF(ISNUMBER(O" + r + "),RANK.EQ(O" + r + ",O:O,0),\"\")",
+                  "=IF(ISNUMBER(P" + r + "),RANK.EQ(P" + r + ",P:P,0),\"\")"
+                ].map(csvCell).join(",");
+              }).join("\r\n") + "\r\n";
               controller.enqueue(encoder.encode(pending));
               pending = "";
             } catch (error) {
