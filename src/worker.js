@@ -221,6 +221,9 @@ async function startD1Refresh(env, force = false) {
   if (existing && existing.completed.length < existing.batch_count) {
     return { resumed: true, batch_size: existing.batch_size, batch_count: existing.batch_count, completed: existing.completed.length, remaining: existing.batch_count - existing.completed.length };
   }
+  if (existing && existing.completed.length === existing.batch_count && !force) {
+    return { already_complete: true, batch_size: existing.batch_size, batch_count: existing.batch_count, completed: existing.completed.length, remaining: 0, markets_saved: existing.markets_saved || 0, message: "Existing completed cache preserved. Pass force=1 only to intentionally replace it." };
+  }
   const base = (env.KALSHI_API_BASE || API_BASE_DEFAULT).replace(/\/$/, "");
   const payload = await getJson(base + "/series?category=Sports");
   const series = selectSportsSeries(payload.series);
@@ -335,7 +338,7 @@ export default {
       try {
         const status = await d1RefreshStatus(env);
         if (!status.initialized || !status.finished) return json({ error: "Refresh is not complete", progress: status }, 409);
-        const columns = ["Sport","Market","Ticker","Kalshi link","YES bid","YES ask","NO bid","NO ask","Last","Volume","Open interest","Close time","Model YES (input)","Model NO (input)","Net EV YES / contract","Net EV NO / contract","Model status","Quote fetched at","YES ask implied probability","NO ask implied probability","YES taker fee estimate (approx.) / contract","NO taker fee estimate (approx.) / contract","YES break-even probability incl fee","NO break-even probability incl fee","Net EV YES / contract","Net EV NO / contract","EV rank YES","EV rank NO"];
+        const columns = ["Sport","Market","Ticker","Kalshi link","YES bid","YES ask","NO bid","NO ask","Last","Volume","Open interest","Close time","Model YES (input)","Model NO (input)","Net EV YES / contract","Net EV NO / contract","Model status","Quote fetched at","YES ask implied probability","NO ask implied probability","YES taker fee estimate (approx.) / contract","NO taker fee estimate (approx.) / contract","YES break-even probability incl fee","NO break-even probability incl fee","EV rank YES","EV rank NO"];
         const csvCell = value => {
           const s = value === null || value === undefined ? "" : String(value);
           return '"' + s.replace(/"/g, '""') + '"';
@@ -362,15 +365,13 @@ export default {
                   m.sport, m.title, m.ticker,
                   '=HYPERLINK("https://kalshi.com/markets/' + String(m.ticker || "").replace(/"/g, '""') + '","Open on Kalshi")',
                   m.yes_bid, m.yes_ask, m.no_bid, m.no_ask, m.last_price, m.volume, m.open_interest, m.close_time,
-                  "", "", "", "", m.model_status, m.fetched_at,
+                  "", "", "=IF(ISNUMBER(M" + r + "),M" + r + "-F" + r + "-U" + r + ",\"\")", "=IF(ISNUMBER(N" + r + "),N" + r + "-H" + r + "-V" + r + ",\"\")", m.model_status, m.fetched_at,
                   m.yes_ask == null ? "" : "=F" + r,
                   m.no_ask == null ? "" : "=H" + r,
                   m.yes_ask == null ? "" : "=ROUNDUP(0.07*F" + r + "*(1-F" + r + "),4)",
                   m.no_ask == null ? "" : "=ROUNDUP(0.07*H" + r + "*(1-H" + r + "),4)",
                   m.yes_ask == null ? "" : "=IF(ISNUMBER(F" + r + "),F" + r + "+U" + r + ",\"\")",
                   m.no_ask == null ? "" : "=IF(ISNUMBER(H" + r + "),H" + r + "+V" + r + ",\"\")",
-                  "=IF(ISNUMBER(M" + r + "),M" + r + "*(1-F" + r + ")-(1-M" + r + ")*F" + r + "-U" + r + ",\"\")",
-                  "=IF(ISNUMBER(N" + r + "),N" + r + "*(1-H" + r + ")-(1-N" + r + ")*H" + r + "-V" + r + ",\"\")",
                   "=IF(ISNUMBER(O" + r + "),RANK.EQ(O" + r + ",O:O,0),\"\")",
                   "=IF(ISNUMBER(P" + r + "),RANK.EQ(P" + r + ",P:P,0),\"\")"
                 ].map(csvCell).join(",");
