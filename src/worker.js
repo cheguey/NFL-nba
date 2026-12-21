@@ -204,6 +204,7 @@ async function cachedFetchMarkets(env, origin, batch = 0) {
 async function ensureD1(db) {
   await db.prepare("CREATE TABLE IF NOT EXISTS kalshi_refresh_meta (id INTEGER PRIMARY KEY CHECK (id = 1), series_json TEXT NOT NULL, batch_size INTEGER NOT NULL, batch_count INTEGER NOT NULL, completed_json TEXT NOT NULL DEFAULT '[]', updated_at TEXT NOT NULL)").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS kalshi_markets (ticker TEXT PRIMARY KEY, sport TEXT NOT NULL, payload TEXT NOT NULL, fetched_at TEXT NOT NULL)").run();
+  try { await db.prepare("ALTER TABLE kalshi_refresh_meta ADD COLUMN markets_saved INTEGER NOT NULL DEFAULT 0").run(); } catch (error) { if (!String(error.message || error).toLowerCase().includes("duplicate column")) throw error; }
 }
 
 async function readRefreshMeta(db) {
@@ -227,7 +228,7 @@ async function startD1Refresh(env) {
   const batchSize = 1;
   const batchCount = Math.ceil(series.length / batchSize);
   await db.prepare("DELETE FROM kalshi_markets").run();
-  await db.prepare("INSERT INTO kalshi_refresh_meta (id, series_json, batch_size, batch_count, completed_json, updated_at) VALUES (1, ?, ?, ?, '[]', ?) ON CONFLICT(id) DO UPDATE SET series_json=excluded.series_json, batch_size=excluded.batch_size, batch_count=excluded.batch_count, completed_json='[]', updated_at=excluded.updated_at")
+  await db.prepare("INSERT INTO kalshi_refresh_meta (id, series_json, batch_size, batch_count, completed_json, updated_at, markets_saved) VALUES (1, ?, ?, ?, '[]', ?, 0) ON CONFLICT(id) DO UPDATE SET series_json=excluded.series_json, batch_size=excluded.batch_size, batch_count=excluded.batch_count, completed_json='[]', updated_at=excluded.updated_at, markets_saved=0")
     .bind(JSON.stringify(series), batchSize, batchCount, new Date().toISOString()).run();
   return { resumed: false, batch_size: batchSize, batch_count: batchCount, completed: 0, remaining: batchCount };
 }
@@ -252,8 +253,8 @@ async function processD1Batch(env, batch) {
     if (statements.length) await db.batch(statements);
   }
   const completed = [...new Set([...meta.completed, batch])].sort((a,b) => a-b);
-  await db.prepare("UPDATE kalshi_refresh_meta SET completed_json = ?, updated_at = ? WHERE id = 1")
-    .bind(JSON.stringify(completed), new Date().toISOString()).run();
+  await db.prepare("UPDATE kalshi_refresh_meta SET completed_json = ?, updated_at = ?, markets_saved = markets_saved + ? WHERE id = 1")
+    .bind(JSON.stringify(completed), new Date().toISOString(), rows.length).run();
   return { batch, series_ticker: item.ticker, pages_fetched: result.pagesFetched, more_available: result.hasMore, markets_saved: rows.length, completed: completed.length, total: meta.batch_count, remaining: meta.batch_count - completed.length };
 }
 
@@ -263,8 +264,7 @@ async function d1RefreshStatus(env) {
   await ensureD1(db);
   const meta = await readRefreshMeta(db);
   if (!meta) return { initialized: false, completed: 0, total: 0, markets_saved: 0 };
-  const count = await db.prepare("SELECT COUNT(*) AS n FROM kalshi_markets").first();
-  return { initialized: true, completed: meta.completed.length, total: meta.batch_count, remaining: meta.batch_count - meta.completed.length, batch_size: meta.batch_size, markets_saved: count?.n || 0, updated_at: meta.updated_at, finished: meta.completed.length === meta.batch_count };
+  return { initialized: true, completed: meta.completed.length, total: meta.batch_count, remaining: meta.batch_count - meta.completed.length, batch_size: meta.batch_size, markets_saved: meta.markets_saved || 0, updated_at: meta.updated_at, finished: meta.completed.length === meta.batch_count };
 }
 
 async function d1Markets(env, limit = 5000, offset = 0) {
@@ -416,7 +416,7 @@ export default {
     }
 
     if (url.pathname === "/" || url.pathname === "/health") {
-      return json({ service: "NFL + NBA Kalshi refresh", build: "d1-ev-columns-v5", status: "online", endpoints: ["/refresh", "/api/markets", "/download.xlsx"], note: "Market quotes only; probability and EV model is not yet validated." });
+      return json({ service: "NFL + NBA Kalshi refresh", build: "d1-d1-read-optimized-v6", status: "online", endpoints: ["/refresh", "/api/markets", "/download.xlsx"], note: "Market quotes only; probability and EV model is not yet validated." });
     }
     if (url.pathname === "/api/markets" || url.pathname === "/download.xlsx") {
       try {
