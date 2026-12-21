@@ -335,7 +335,7 @@ export default {
       try {
         const status = await d1RefreshStatus(env);
         if (!status.initialized || !status.finished) return json({ error: "Refresh is not complete", progress: status }, 409);
-        const columns = ["Sport","Market","Ticker","Kalshi link","YES bid","YES ask","NO bid","NO ask","Last","Volume","Open interest","Close time","Model YES","Model NO","Net EV YES","Net EV NO","Model status","Quote fetched at"];
+        const columns = ["Sport","Market","Ticker","Kalshi link","YES bid","YES ask","NO bid","NO ask","Last","Volume","Open interest","Close time","Model YES (input)","Model NO (input)","Net EV YES / contract","Net EV NO / contract","Model status","Quote fetched at","YES ask implied probability","NO ask implied probability","YES taker fee estimate / contract","NO taker fee estimate / contract","YES break-even probability incl fee","NO break-even probability incl fee","EV rank YES","EV rank NO"];
         const csvCell = value => {
           const s = value === null || value === undefined ? "" : String(value);
           return '"' + s.replace(/"/g, '""') + '"';
@@ -360,8 +360,18 @@ export default {
                 m.sport, m.title, m.ticker,
                 '=HYPERLINK("https://kalshi.com/markets/' + String(m.ticker || "").replace(/"/g, '""') + '","Open on Kalshi")',
                 m.yes_bid, m.yes_ask, m.no_bid, m.no_ask, m.last_price, m.volume, m.open_interest, m.close_time,
-                "", "", "", "", m.model_status, m.fetched_at
-              ].map(csvCell).join(",")).join("\r\n") + "\r\n";
+                "", "", "", "", m.model_status, m.fetched_at,
+                m.yes_ask == null ? "" : "=F" + (offset - rows.length + rows.indexOf(m) + 2),
+                m.no_ask == null ? "" : "=H" + (offset - rows.length + rows.indexOf(m) + 2),
+                m.yes_ask == null ? "" : "=ROUNDUP(0.07*F" + (offset - rows.length + rows.indexOf(m) + 2) + "*(1-F" + (offset - rows.length + rows.indexOf(m) + 2) + "),4)",
+                m.no_ask == null ? "" : "=ROUNDUP(0.07*H" + (offset - rows.length + rows.indexOf(m) + 2) + "*(1-H" + (offset - rows.length + rows.indexOf(m) + 2) + "),4)",
+                m.yes_ask == null ? "" : "=IF(F" + (offset - rows.length + rows.indexOf(m) + 2) + "=\\\"\\\",\\\"\\\",F" + (offset - rows.length + rows.indexOf(m) + 2) + "+U" + (offset - rows.length + rows.indexOf(m) + 2) + ")",
+                m.no_ask == null ? "" : "=IF(H" + (offset - rows.length + rows.indexOf(m) + 2) + "=\\\"\\\",\\\"\\\",H" + (offset - rows.length + rows.indexOf(m) + 2) + "+V" + (offset - rows.length + rows.indexOf(m) + 2) + ")",
+                "=IF(OR(M" + (offset - rows.length + rows.indexOf(m) + 2) + "=\\\"\\\",F" + (offset - rows.length + rows.indexOf(m) + 2) + "=\\\"\\\"),\\\"\\\",M" + (offset - rows.length + rows.indexOf(m) + 2) + "*(1-F" + (offset - rows.length + rows.indexOf(m) + 2) + ")-(1-M" + (offset - rows.length + rows.indexOf(m) + 2) + ")*F" + (offset - rows.length + rows.indexOf(m) + 2) + "-U" + (offset - rows.length + rows.indexOf(m) + 2) + ")",
+                "=IF(OR(N" + (offset - rows.length + rows.indexOf(m) + 2) + "=\\\"\\\",H" + (offset - rows.length + rows.indexOf(m) + 2) + "=\\\"\\\"),\\\"\\\",N" + (offset - rows.length + rows.indexOf(m) + 2) + "*(1-H" + (offset - rows.length + rows.indexOf(m) + 2) + ")-(1-N" + (offset - rows.length + rows.indexOf(m) + 2) + ")*H" + (offset - rows.length + rows.indexOf(m) + 2) + "-V" + (offset - rows.length + rows.indexOf(m) + 2) + ")",
+                "=IF(O" + (offset - rows.length + rows.indexOf(m) + 2) + "=\\\"\\\",\\\"\\\",RANK.EQ(O" + (offset - rows.length + rows.indexOf(m) + 2) + ",O:O,0))",
+                "=IF(P" + (offset - rows.length + rows.indexOf(m) + 2) + "=\\\"\\\",\\\"\\\",RANK.EQ(P" + (offset - rows.length + rows.indexOf(m) + 2) + ",P:P,0))"
+              ].map(csvCell).join(",")).join("\\r\\n") + "\\r\\n";
               controller.enqueue(encoder.encode(pending));
               pending = "";
             } catch (error) {
@@ -403,7 +413,7 @@ export default {
     }
 
     if (url.pathname === "/" || url.pathname === "/health") {
-      return json({ service: "NFL + NBA Kalshi refresh", build: "d1-iphone-home-screen-v4", status: "online", endpoints: ["/refresh", "/api/markets", "/download.xlsx"], note: "Market quotes only; probability and EV model is not yet validated." });
+      return json({ service: "NFL + NBA Kalshi refresh", build: "d1-ev-columns-v5", status: "online", endpoints: ["/refresh", "/api/markets", "/download.xlsx"], note: "Market quotes only; probability and EV model is not yet validated." });
     }
     if (url.pathname === "/api/markets" || url.pathname === "/download.xlsx") {
       try {
