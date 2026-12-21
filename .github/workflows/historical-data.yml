@@ -12,6 +12,11 @@ permissions:
 
 jobs:
   ingest:
+    env:
+      FIRST_NFL_SEASON: "2025"
+      LAST_NFL_SEASON: "2025"
+      FIRST_NBA_SEASON: "2025-26"
+      LAST_NBA_SEASON: "2025-26"
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
