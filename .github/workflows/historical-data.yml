@@ -17,6 +17,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
+      - name: Run unit tests
+        run: npm test
       - name: Download and normalize historical NFL and NBA game logs
         run: node scripts/ingest-historical-data.mjs
       - name: Upload normalized data and source manifest
