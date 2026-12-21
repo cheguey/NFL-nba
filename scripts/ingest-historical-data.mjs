@@ -79,12 +79,10 @@ async function loadNba() {
 
   for (const season of seasons) {
     const params = new URLSearchParams({
-      LeagueID: "00", Season: season, SeasonType: "Regular Season",
-      PlayerID: "", TeamID: "", DateFrom: "", DateTo: "", GameSegment: "",
-      LastNGames: "0", Location: "", MeasureType: "", Month: "0",
-      OpponentTeamID: "0", Outcome: "", PORound: "0", PerMode: "Totals",
-      Period: "0", SeasonSegment: "", ShotClockRange: "", VsConference: "",
-      VsDivision: "",
+      LeagueID: "00",
+      Season: season,
+      SeasonType: "Regular Season",
+      PerMode: "Totals",
     });
     const url = `https://stats.nba.com/stats/playergamelogs?${params.toString()}`;
     try {
