@@ -15,16 +15,21 @@ export function normalizeNflversePlayerWeek(row) {
   const season = finite(row.season);
   const week = finite(row.week);
   if (!playerId || season === null || week === null) return null;
+  const weekAnchor = new Date(Date.UTC(season, 0, 1) + (week - 1) * 7 * 86400000).toISOString().slice(0, 10);
+  const team = row.recent_team || row.team || null;
+  const opponent = row.opponent_team || null;
   return {
     sport: "NFL",
-    eventDate: row.week_date || row.game_date || null,
+    // When source has no kickoff date, this deterministic season/week anchor
+    // preserves chronology without pretending it is the actual game date.
+    eventDate: row.week_date || row.game_date || weekAnchor,
     season,
     week,
-    gameId: row.game_id || null,
+    gameId: row.game_id || [season, week, team, opponent].join("_"),
     playerId: String(playerId),
     playerName: row.player_display_name || row.player_name || null,
-    team: row.recent_team || row.team || null,
-    opponent: row.opponent_team || null,
+    team,
+    opponent,
     position: row.position || null,
     stats: {
       passingYards: finite(row.passing_yards),
@@ -53,7 +58,7 @@ export function normalizeNbaPlayerGame(row) {
     season: row.SEASON_YEAR ?? row.SEASON_ID ?? null,
     gameId: String(gameId),
     playerId: String(playerId),
-    playerName: row.PLAYER_NAME || row.PLAYER_NAME || null,
+    playerName: row.PLAYER_NAME || null,
     team: row.TEAM_ABBREVIATION || null,
     opponent: null,
     position: null,
