@@ -1,0 +1,27 @@
+name: Historical sports data refresh
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 10 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Download and normalize historical NFL and NBA game logs
+        run: node scripts/ingest-historical-data.mjs
+      - name: Upload normalized data and source manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: historical-sports-data
+          path: data/historical/
+          retention-days: 30
