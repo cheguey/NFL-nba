@@ -1,4 +1,5 @@
 import { writeFile, mkdir } from "node:fs/promises";
+import { ParquetReader } from "parquetjs-lite";
 import { normalizeNflversePlayerWeek, normalizeNbaPlayerGame, validateHistoricalRows } from "../src/historical-data.js";
 
 const OUT = process.env.OUT_DIR || "data/historical";
@@ -69,6 +70,25 @@ async function loadNfl() {
   return { rows, sources };
 }
 
+async function loadNbaFallback(season) {
+  const url = `https://huggingface.co/datasets/cbratkovics/nba-game-logs/resolve/main/game_logs/game_logs_${season}.parquet`;
+  const response = await get(url, { "User-Agent": "Mozilla/5.0 historical-research/1.0" });
+  const buffer = Buffer.from(await response.arrayBuffer());
+  const reader = await ParquetReader.openBuffer(buffer);
+  const rows = [];
+  try {
+    const cursor = reader.getCursor();
+    let row;
+    while ((row = await cursor.next())) {
+      const normalized = normalizeNbaPlayerGame(row);
+      if (normalized) rows.push(normalized);
+    }
+  } finally {
+    await reader.close();
+  }
+  return { rows, url };
+}
+
 async function loadNba() {
   const rows = [];
   const sources = [];
@@ -101,8 +121,16 @@ async function loadNba() {
       sources.push({ season, url, downloadedRows: parsed.length, normalizedRows: normalized.length, headers: set.headers });
       console.log(`NBA ${season}: ${normalized.length} normalized rows`);
     } catch (error) {
-      console.warn(`NBA ${season} skipped: ${error.message}`);
-      sources.push({ season, url, error: error.message });
+      console.warn(`NBA Stats API ${season} unavailable: ${error.message}; trying parquet mirror`);
+      try {
+        const fallback = await loadNbaFallback(season);
+        rows.push(...fallback.rows);
+        sources.push({ season, url: fallback.url, downloadedRows: fallback.rows.length, normalizedRows: fallback.rows.length, source: "Hugging Face parquet mirror" });
+        console.log(`NBA ${season} fallback: ${fallback.rows.length} normalized rows`);
+      } catch (fallbackError) {
+        console.warn(`NBA ${season} fallback failed: ${fallbackError.message}`);
+        sources.push({ season, url, error: error.message, fallbackError: fallbackError.message });
+      }
     }
     await new Promise(resolve => setTimeout(resolve, 1200));
   }
