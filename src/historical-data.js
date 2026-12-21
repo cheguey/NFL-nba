@@ -48,34 +48,34 @@ export function normalizeNflversePlayerWeek(row) {
 }
 
 export function normalizeNbaPlayerGame(row) {
-  const playerId = row.PLAYER_ID ?? row.Player_ID;
-  const gameId = row.GAME_ID ?? row.Game_ID;
-  const eventDate = row.GAME_DATE;
+  const playerId = row.PLAYER_ID ?? row.Player_ID ?? row.player_id;
+  const gameId = row.GAME_ID ?? row.Game_ID ?? row.game_id;
+  const eventDate = row.GAME_DATE ?? row.game_date;
   if (playerId === null || playerId === undefined || !gameId || !eventDate) return null;
   return {
     sport: "NBA",
     eventDate,
-    season: row.SEASON_YEAR ?? row.SEASON_ID ?? null,
+    season: row.SEASON_YEAR ?? row.SEASON_ID ?? row.season ?? null,
     gameId: String(gameId),
     playerId: String(playerId),
-    playerName: row.PLAYER_NAME || null,
-    team: row.TEAM_ABBREVIATION || null,
+    playerName: row.PLAYER_NAME || row.player_name || null,
+    team: row.TEAM_ABBREVIATION || row.team || null,
     opponent: null,
     position: null,
     stats: {
-      minutes: finite(row.MIN),
-      points: finite(row.PTS),
-      rebounds: finite(row.REB),
-      assists: finite(row.AST),
-      threesMade: finite(row.FG3M),
-      steals: finite(row.STL),
-      blocks: finite(row.BLK),
-      turnovers: finite(row.TOV),
-      fouls: finite(row.PF),
-      fieldGoalsMade: finite(row.FGM),
-      freeThrowsMade: finite(row.FTM),
+      minutes: finite(row.MIN ?? row.minutes),
+      points: finite(row.PTS ?? row.pts),
+      rebounds: finite(row.REB ?? row.reb),
+      assists: finite(row.AST ?? row.ast),
+      threesMade: finite(row.FG3M ?? row.fg3m),
+      steals: finite(row.STL ?? row.stl),
+      blocks: finite(row.BLK ?? row.blk),
+      turnovers: finite(row.TOV ?? row.tov),
+      fouls: finite(row.PF ?? row.pf),
+      fieldGoalsMade: finite(row.FGM ?? row.fgm),
+      freeThrowsMade: finite(row.FTM ?? row.ftm),
     },
-    source: "NBA Stats PlayerGameLogs",
+    source: row.source || "NBA player game logs",
   };
 }
 
