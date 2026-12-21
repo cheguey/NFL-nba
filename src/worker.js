@@ -327,10 +327,49 @@ export default {
       try {
         const status = await d1RefreshStatus(env);
         if (!status.initialized || !status.finished) return json({ error: "Refresh is not complete", detail: "Complete all batches before downloading.", progress: status }, 409);
-        const parts = Math.max(1, Math.ceil(status.markets_saved / 1000));
-        const links = Array.from({length: parts}, (_, i) => '<li><a href="/download.xlsx?part=' + i + '">Download Excel part ' + (i + 1) + ' of ' + parts + '</a></li>').join("");
-        return new Response('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>NFL + NBA Kalshi Excel downloads</title></head><body style="font:17px -apple-system,Arial;margin:24px;line-height:1.5"><h2>Your Kalshi Excel files are ready</h2><p>' + status.markets_saved + ' markets saved. The workbook is split into smaller Excel files to avoid download-generation limits. Each file includes a Live Markets sheet and Read Me sheet.</p><ol>' + links + '</ol></body></html>', {headers:{"content-type":"text/html; charset=utf-8",...corsHeaders()}});
+        return new Response('<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>NFL + NBA Kalshi Excel download</title></head><body style="font:17px -apple-system,Arial;margin:24px;line-height:1.5"><h2>Your NFL + NBA Kalshi data is ready</h2><p>' + status.markets_saved + ' saved markets.</p><p><a style="display:inline-block;padding:14px 18px;background:#1769aa;color:white;border-radius:10px;text-decoration:none" href="/download.csv">Download all markets — one Excel-compatible file</a></p><p>Open the downloaded CSV in Microsoft Excel. It contains the full saved market list and Kalshi links. Model probability and EV are intentionally blank until validated.</p></body></html>', {headers:{"content-type":"text/html; charset=utf-8",...corsHeaders()}});
       } catch (error) { return json({error:"Could not prepare download links",detail:error.message},502); }
+    }
+    if (url.pathname === "/download.csv" && request.method === "GET") {
+      try {
+        const status = await d1RefreshStatus(env);
+        if (!status.initialized || !status.finished) return json({ error: "Refresh is not complete", progress: status }, 409);
+        const columns = ["Sport","Market","Ticker","Kalshi link","YES bid","YES ask","NO bid","NO ask","Last","Volume","Open interest","Close time","Model YES","Model NO","Net EV YES","Net EV NO","Model status","Quote fetched at"];
+        const csvCell = value => {
+          const s = value === null || value === undefined ? "" : String(value);
+          return '"' + s.replace(/"/g, '""') + '"';
+        };
+        const encoder = new TextEncoder();
+        let offset = 0;
+        let pending = columns.map(csvCell).join(",") + "\r\n";
+        let finished = false;
+        const stream = new ReadableStream({
+          async pull(controller) {
+            try {
+              if (pending) {
+                controller.enqueue(encoder.encode(pending));
+                pending = "";
+                return;
+              }
+              if (finished) { controller.close(); return; }
+              const rows = await d1Markets(env, 1000, offset);
+              if (!rows.length) { finished = true; controller.close(); return; }
+              offset += rows.length;
+              pending = rows.map(m => [
+                m.sport, m.title, m.ticker,
+                '=HYPERLINK("https://kalshi.com/markets/' + String(m.ticker || "").replace(/"/g, '""') + '","Open on Kalshi")',
+                m.yes_bid, m.yes_ask, m.no_bid, m.no_ask, m.last_price, m.volume, m.open_interest, m.close_time,
+                "", "", "", "", m.model_status, m.fetched_at
+              ].map(csvCell).join(",")).join("\r\n") + "\r\n";
+              controller.enqueue(encoder.encode(pending));
+              pending = "";
+            } catch (error) {
+              controller.error(error);
+            }
+          }
+        });
+        return new Response(stream, { headers: { ...corsHeaders(), "content-type": "text/csv; charset=utf-8", "content-disposition": 'attachment; filename="NFL-NBA-Kalshi-All-Markets.csv"', "cache-control": "no-store" } });
+      } catch (error) { return json({ error: "CSV export failed", detail: error.message }, 502); }
     }
     if (url.pathname === "/download.xlsx" && request.method === "GET") {
       try {
@@ -363,7 +402,7 @@ export default {
     }
 
     if (url.pathname === "/" || url.pathname === "/health") {
-      return json({ service: "NFL + NBA Kalshi refresh", build: "d1-split-export-v2", status: "online", endpoints: ["/refresh", "/api/markets", "/download.xlsx"], note: "Market quotes only; probability and EV model is not yet validated." });
+      return json({ service: "NFL + NBA Kalshi refresh", build: "d1-single-file-export-v3", status: "online", endpoints: ["/refresh", "/api/markets", "/download.xlsx"], note: "Market quotes only; probability and EV model is not yet validated." });
     }
     if (url.pathname === "/api/markets" || url.pathname === "/download.xlsx") {
       try {
