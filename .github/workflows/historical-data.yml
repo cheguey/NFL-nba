@@ -19,6 +19,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
+      - name: Install project dependencies
+        run: npm install --no-audit --no-fund
       - name: Run unit tests
         run: npm test
       - name: Download and normalize historical NFL and NBA game logs
