@@ -1,5 +1,6 @@
 import { writeFile, mkdir } from "node:fs/promises";
-import { ParquetReader } from "parquetjs-lite";
+import parquet from "parquetjs-lite";
+const { ParquetReader } = parquet;
 import { normalizeNflversePlayerWeek, normalizeNbaPlayerGame, validateHistoricalRows } from "../src/historical-data.js";
 
 const OUT = process.env.OUT_DIR || "data/historical";
