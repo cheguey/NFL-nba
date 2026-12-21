@@ -1,6 +1,8 @@
 name: Historical sports data refresh
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
   schedule:
     - cron: "17 10 * * 1"
